@@ -1,5 +1,6 @@
 import { Prisma, PrismaClient, StatusMensalidade, TipoCobranca, TipoDesconto } from "@prisma/client";
 import { dataCalendario, dataNoMes, hojeSP, somarDias, ultimoDiaDoMes, ymd } from "../utils/relogio.js";
+import { anoEscolar, bloquearAnoLetivo } from "./ano-letivo.js";
 
 /**
  * Regras de cobrança da escola. TODO cálculo de valor, desconto, vencimento e situação passa por
@@ -16,8 +17,6 @@ const ZERO = D(0);
 /** Status que ainda podem ser recalculados/editados. PAGO nunca muda. */
 export const STATUS_NAO_PAGOS: StatusMensalidade[] = ["PENDENTE", "ATRASADO", "ISENTO"];
 
-/** Chave do pg_advisory_xact_lock que serializa a geração mensal entre instâncias da API. */
-const LOCK_GERACAO = 4_242_001;
 
 export type DescontoAluno = {
   tipoDesconto: TipoDesconto | null;
@@ -115,12 +114,14 @@ export type ResultadoGeracao = {
 export async function gerarMensalidades(prisma: PrismaClient, mesReferencia: string, log?: Logger): Promise<ResultadoGeracao> {
   const resultado = await prisma.$transaction(
     async (tx) => {
-      await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(${LOCK_GERACAO})`;
+      await bloquearAnoLetivo(tx);
 
       const config = await obterConfiguracao(tx);
+      const [ano, mes] = mesReferencia.split("-").map(Number);
+      const turma = { anoLetivo: ano, arquivada: false };
       const [ativos, inativos] = await Promise.all([
-        tx.aluno.findMany({ where: { status: "ATIVO" }, include: { turma: true } }),
-        tx.aluno.count({ where: { status: "INATIVO" } }),
+        tx.aluno.findMany({ where: { status: "ATIVO", turma }, include: { turma: true } }),
+        tx.aluno.count({ where: { status: "INATIVO", turma } }),
       ]);
       const base: ResultadoGeracao = {
         mesReferencia,
@@ -130,6 +131,10 @@ export async function gerarMensalidades(prisma: PrismaClient, mesReferencia: str
         ignoradas: { mesSemCobranca: 0, alunoInativo: inativos, matriculadoDepois: 0 },
       };
 
+      if (ano < anoEscolar()) {
+        base.aviso = "Registre cobranças de anos encerrados em Anos anteriores.";
+        return base;
+      }
       if (!mesTemCobranca(mesReferencia, config)) {
         base.ignoradas.mesSemCobranca = ativos.length;
         base.aviso = `O mês ${mesReferencia.slice(5, 7)} não está entre os meses com mensalidade (${config.mesesCobranca.join(", ")}).`;
@@ -137,7 +142,6 @@ export async function gerarMensalidades(prisma: PrismaClient, mesReferencia: str
       }
 
       // Aluno matriculado depois do fim do mês não deve esse mês.
-      const [ano, mes] = mesReferencia.split("-").map(Number);
       const fimDoMes = dataNoMes(ano, mes, 31);
       const elegiveis = ativos.filter((a) => ymd(a.matriculaEm) <= fimDoMes);
       base.ignoradas.matriculadoDepois = ativos.length - elegiveis.length;
@@ -177,7 +181,7 @@ type AlunoParaCobranca = DescontoAluno & {
   diaVencimento: number | null;
   matriculaEm: Date;
   valorMensalidadePersonalizado: Prisma.Decimal | null;
-  turma: { valorMensalidade: Prisma.Decimal };
+  turma: { valorMensalidade: Prisma.Decimal; anoLetivo: number; arquivada: boolean };
 };
 
 const selecionarCriada = { id: true, tipo: true, mesReferencia: true, valor: true, status: true } as const;
@@ -194,6 +198,7 @@ export function mensalidadeDoAluno(aluno: AlunoParaCobranca, mesReferencia: stri
  * - fora do período → MENSALIDADE do mês corrente, se o mês tem cobrança e a automática está ligada.
  */
 export async function cobrancasDoCadastro(tx: Prisma.TransactionClient, aluno: AlunoParaCobranca, hoje = hojeSP()) {
+  if (aluno.turma.arquivada || aluno.turma.anoLetivo !== anoEscolar(hoje)) return [];
   if (mesDe(ymd(aluno.matriculaEm)) > mesDe(hoje)) return [];
   const config = await obterConfiguracao(tx);
   const ano = Number(hoje.slice(0, 4));
@@ -238,7 +243,9 @@ export async function recalcularNaoPagas(
   hoje = hojeSP()
 ) {
   const config = await obterConfiguracao(tx);
-  const cobrancas = await tx.mensalidade.findMany({ where: { alunoId: aluno.id, status: { in: STATUS_NAO_PAGOS } } });
+  const cobrancas = await tx.mensalidade.findMany({ where: {
+    alunoId: aluno.id, status: { in: STATUS_NAO_PAGOS }, mesReferencia: { startsWith: aluno.turma.anoLetivo + "-" },
+  } });
 
   for (const c of cobrancas) {
     const ehMensalidade = c.tipo === "MENSALIDADE";
