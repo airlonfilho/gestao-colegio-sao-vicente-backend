@@ -4,6 +4,8 @@ import { lerPaginacao, paginar } from "../utils/paginacao.js";
 import { dataOpcional, fotoOpcional, textoOpcional } from "../utils/zod.js";
 import { incluirResponsavel, ocultarDesconto } from "../utils/privacidade.js";
 import { cobrancasDoCadastro, recalcularNaoPagas } from "../services/cobranca.js";
+import { bloquearAnoLetivo, filtrarTurmas, turmaHistorica } from "../services/ano-letivo.js";
+import { dataCalendario } from "../utils/relogio.js";
 import { comDisciplinaIds, includeCurriculo } from "./turmas.routes.js";
 import { escopoProfessor, SEM_ACESSO } from "../utils/escopo.js";
 
@@ -67,11 +69,12 @@ export default async function alunosRoutes(app: FastifyInstance) {
   app.addHook("preHandler", app.authenticate);
 
   app.get("/", async (request) => {
-    const query = request.query as { busca?: string; status?: string; pagina?: string; tamanhoPagina?: string };
+    const query = request.query as { busca?: string; status?: string; pagina?: string; tamanhoPagina?: string; anoLetivo?: string; escopo?: string };
 
     // Professor: só alunos das turmas em que leciona.
     const escopo = await escopoProfessor(app, request);
     const where = {
+      ...(query.escopo || query.anoLetivo ? { turma: filtrarTurmas(query) } : {}),
       ...(escopo ? { turmaId: { in: escopo.turmaIds } } : {}),
       ...(query.busca ? { nome: { contains: query.busca, mode: "insensitive" as const } } : {}),
       ...(query.status === "TODOS" ? {} : { status: (query.status as "ATIVO" | "INATIVO") ?? "ATIVO" }),
@@ -166,12 +169,18 @@ export default async function alunosRoutes(app: FastifyInstance) {
     const erro = normalizarDesconto(dados);
     if (erro) return reply.code(400).send({ message: erro });
 
-    const { aluno, cobrancasCriadas } = await app.prisma.$transaction(async (tx) => {
-      const criado = await tx.aluno.create({ data: dados as typeof body.data, include: { turma: true } });
+    const resultado = await app.prisma.$transaction(async (tx) => {
+      await bloquearAnoLetivo(tx);
+      const turma = await tx.turma.findUnique({ where: { id: body.data.turmaId } });
+      if (!turma) return null;
+      const matriculaEm = body.data.matriculaEm ?? (turmaHistorica(turma) ? dataCalendario(turma.anoLetivo + "-01-01") : undefined);
+      const criado = await tx.aluno.create({ data: { ...(dados as typeof body.data), matriculaEm }, include: { turma: true } });
       const cobrancas = criado.status === "ATIVO" ? await cobrancasDoCadastro(tx, criado) : [];
       return { aluno: criado, cobrancasCriadas: cobrancas };
     });
 
+    if (!resultado) return reply.code(400).send({ message: "Selecione uma turma cadastrada." });
+    const { aluno, cobrancasCriadas } = resultado;
     const { turma: _turma, ...semTurma } = aluno;
     return reply.code(201).send({ ...semTurma, cobrancasCriadas });
   });
@@ -186,32 +195,41 @@ export default async function alunosRoutes(app: FastifyInstance) {
     if (!body.success) return reply.code(400).send(body.error.flatten());
 
     const { aplicarPendentes, ...dados } = body.data as typeof body.data & Record<string, unknown>;
-    const atual = await app.prisma.aluno.findUnique({ where: { id } });
-    if (!atual) return reply.code(404).send({ message: "Aluno não encontrado" });
+    const resultado = await app.prisma.$transaction(async (tx) => {
+      await bloquearAnoLetivo(tx);
+      const atual = await tx.aluno.findUnique({ where: { id }, include: { turma: true } });
+      if (!atual) return { status: 404, message: "Aluno não encontrado." };
 
-    const erro = normalizarDesconto(dados, atual as unknown as Record<string, unknown>);
-    if (erro) return reply.code(400).send({ message: erro });
+      const erro = normalizarDesconto(dados, atual);
+      if (erro) return { status: 400, message: erro };
 
-    const turmaMudou = dados.turmaId !== undefined && dados.turmaId !== atual.turmaId;
-    const diaMudou = dados.diaVencimento !== undefined && dados.diaVencimento !== atual.diaVencimento;
-    const descontoMudou = CAMPOS_DESCONTO.some((c) => dados[c] !== undefined);
+      const turmaId = dados.turmaId;
+      const turmaMudou = turmaId !== undefined && turmaId !== atual.turmaId;
+      const diaMudou = dados.diaVencimento !== undefined && dados.diaVencimento !== atual.diaVencimento;
+      const descontoMudou = CAMPOS_DESCONTO.some((c) => dados[c] !== undefined);
 
-    return app.prisma.$transaction(async (tx) => {
+      if (turmaMudou) {
+        const destino = await tx.turma.findUnique({ where: { id: turmaId } });
+        if (!destino || destino.anoLetivo !== atual.turma.anoLetivo || turmaHistorica(destino) !== turmaHistorica(atual.turma)) {
+          return { status: 409, message: "Use a rematrícula em Anos anteriores para cadastrar o aluno em outro ano letivo." };
+        }
+      }
       const aluno = await tx.aluno.update({ where: { id }, data: dados, include: { turma: true } });
 
       let cobrancasRecalculadas = 0;
-      if (turmaMudou) {
+      if (turmaMudou && !turmaHistorica(aluno.turma)) {
         cobrancasRecalculadas = await recalcularNaoPagas(tx, aluno, {
           valorTurma: aluno.valorMensalidadePersonalizado ?? aluno.turma.valorMensalidade,
           recalcularVencimento: Boolean(aplicarPendentes && diaMudou),
         });
-      } else if (aplicarPendentes && (diaMudou || descontoMudou)) {
+      } else if (!turmaHistorica(aluno.turma) && aplicarPendentes && (diaMudou || descontoMudou)) {
         cobrancasRecalculadas = await recalcularNaoPagas(tx, aluno, { recalcularVencimento: diaMudou });
       }
 
       const { turma: _turma, ...semTurma } = aluno;
-      return { ...semTurma, cobrancasRecalculadas };
+      return { status: 200, dados: { ...semTurma, cobrancasRecalculadas } };
     });
+    return reply.code(resultado.status).send(resultado.dados ?? { message: resultado.message });
   });
 
   app.delete("/:id", { preHandler: app.authorize(["admin"]) }, async (request, reply) => {

@@ -3,11 +3,12 @@ import { loginSchema, perfilSchema, senhaSchema } from "../routes/auth.routes.js
 import { criarSchema as criarUsuarioSchema, atualizarSchema as atualizarUsuarioSchema } from "../routes/usuarios.routes.js";
 import { schema as responsavelSchema } from "../routes/responsaveis.routes.js";
 import { schema as turmaSchema } from "../routes/turmas.routes.js";
+import { encerramentoSchema, rematriculaSchema } from "../routes/anos-letivos.routes.js";
 import { schema as disciplinaSchema } from "../routes/disciplinas.routes.js";
 import { schema as turmaDisciplinaProfessorSchema } from "../routes/turma-disciplina-professor.routes.js";
 import { schema as alunoSchema, atualizarSchema as atualizarAlunoSchema, observacaoSchema } from "../routes/alunos.routes.js";
 import { schema as notaSchema } from "../routes/notas.routes.js";
-import { criarSchema as criarMensalidadeSchema, pagamentoSchema as pagamentoMensalidadeSchema, gerarSchema as gerarMensalidadesSchema, editarSchema as editarMensalidadeSchema } from "../routes/mensalidades.routes.js";
+import { criarSchema as criarMensalidadeSchema, pagamentoSchema as pagamentoMensalidadeSchema, gerarSchema as gerarMensalidadesSchema, editarSchema as editarMensalidadeSchema, historicoSchema } from "../routes/mensalidades.routes.js";
 import { configuracaoSchema } from "../routes/configuracoes.routes.js";
 import { schema as funcionarioSchema } from "../routes/funcionarios.routes.js";
 import { schema as despesaSchema } from "../routes/despesas.routes.js";
@@ -72,6 +73,7 @@ export const openapiDocument = {
     { name: "Usuários" },
     { name: "Responsáveis" },
     { name: "Turmas" },
+    { name: "Anos letivos" },
     { name: "Disciplinas" },
     { name: "Turma-Disciplina-Professor" },
     { name: "Alunos" },
@@ -205,6 +207,31 @@ export const openapiDocument = {
       },
     },
 
+    "/anos-letivos": {
+      get: {
+        tags: ["Anos letivos"], summary: "Lista anos com registros históricos", security: bearerAuth,
+        responses: { 200: { description: "Anos disponíveis" }, 401: r401, 403: r403 },
+      },
+    },
+    "/anos-letivos/encerrar": {
+      post: {
+        tags: ["Anos letivos"], summary: "Encerra as turmas do ano atual", security: bearerAuth,
+        requestBody: jsonBody(encerramentoSchema),
+        responses: { 200: { description: "Quantidade de turmas arquivadas" }, 400: r400, 401: r401, 403: r403 },
+      },
+    },
+    "/anos-letivos/turmas/{id}/rematricula": {
+      parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }],
+      get: {
+        tags: ["Anos letivos"], summary: "Lista alunos e pendências históricas para rematrícula", security: bearerAuth,
+        responses: { 200: { description: "Alunos e saldos em aberto" }, 401: r401, 403: r403, 404: r404 },
+      },
+      post: {
+        tags: ["Anos letivos"], summary: "Rematricula alunos em turma nova ou existente", security: bearerAuth,
+        requestBody: jsonBody(rematriculaSchema),
+        responses: { 201: { description: "Rematrícula registrada" }, 400: r400, 401: r401, 403: r403, 404: r404, 409: r409 },
+      },
+    },
     "/turmas": {
       get: {
         tags: ["Turmas"],
@@ -421,6 +448,13 @@ export const openapiDocument = {
         security: bearerAuth,
         requestBody: jsonBody(criarMensalidadeSchema),
         responses: { 201: { description: "Mensalidade criada" }, 400: r400, 401: r401, 403: r403, 409: r409 },
+      },
+    },
+    "/mensalidades/historico": {
+      post: {
+        tags: ["Mensalidades"], summary: "Lança mensalidade histórica em aberto ou paga", security: bearerAuth,
+        requestBody: jsonBody(historicoSchema),
+        responses: { 201: { description: "Mensalidade registrada" }, 400: r400, 401: r401, 403: r403, 409: r409 },
       },
     },
     "/mensalidades/{id}/pagamento": {

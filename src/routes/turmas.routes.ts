@@ -1,6 +1,7 @@
 import { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
 import { textoOpcional } from "../utils/zod.js";
+import { anoEscolar, bloquearAnoLetivo, filtrarTurmas } from "../services/ano-letivo.js";
 import { incluirResponsavel, ocultarDesconto } from "../utils/privacidade.js";
 import { escopoProfessor, SEM_ACESSO } from "../utils/escopo.js";
 
@@ -13,7 +14,7 @@ export const schema = z.object({
     errorMap: () => ({ message: "Nível de ensino inválido. Use: " + NIVEIS_ENSINO.join(", ") }),
   }),
   sala: textoOpcional,
-  anoLetivo: z.number().int(),
+  anoLetivo: z.number().int().min(1900).max(9999),
   valorMensalidade: z.number().positive(),
   /** Currículo da turma. Ao enviar, substitui a lista inteira; omitir mantém a atual. */
   disciplinaIds: z.array(z.number().int()).optional(),
@@ -44,9 +45,10 @@ export default async function turmasRoutes(app: FastifyInstance) {
 
   // Professor recebe só as turmas em que leciona, com o currículo restrito às disciplinas dele.
   app.get("/", async (request) => {
+    const filtro = filtrarTurmas(request.query as { anoLetivo?: string; escopo?: string });
     const escopo = await escopoProfessor(app, request);
     const turmas = await app.prisma.turma.findMany({
-      where: escopo ? { id: { in: escopo.turmaIds } } : undefined,
+      where: { ...filtro, id: escopo ? { in: escopo.turmaIds } : undefined },
       include: { _count: { select: { alunos: true } }, ...includeCurriculo },
       orderBy: { nome: "asc" },
     });
@@ -76,9 +78,13 @@ export default async function turmasRoutes(app: FastifyInstance) {
     const ids = await validarDisciplinas(disciplinaIds, reply);
     if (ids === null) return;
 
-    const turma = await app.prisma.turma.create({
-      data: { ...dados, disciplinas: { create: (ids ?? []).map((disciplinaId) => ({ disciplinaId })) } },
-      include: includeCurriculo,
+    const turma = await app.prisma.$transaction(async tx => {
+      await bloquearAnoLetivo(tx);
+      const encerrada = await tx.anoLetivoEncerrado.findUnique({ where: { anoLetivo: dados.anoLetivo } });
+      return tx.turma.create({
+        data: { ...dados, arquivada: dados.anoLetivo < anoEscolar() || Boolean(encerrada), disciplinas: { create: (ids ?? []).map((disciplinaId) => ({ disciplinaId })) } },
+        include: includeCurriculo,
+      });
     });
     return reply.code(201).send(comDisciplinaIds(turma));
   });
@@ -95,6 +101,15 @@ export default async function turmasRoutes(app: FastifyInstance) {
     // Ao tirar uma disciplina do currículo, os vínculos de professor dela nessa turma saem junto
     // (decisão de produto: vínculo fora do currículo não tem uso). Tudo numa transação.
     const turma = await app.prisma.$transaction(async (tx) => {
+      await bloquearAnoLetivo(tx);
+      const atual = await tx.turma.findUnique({ where: { id }, include: { _count: { select: { alunos: true } } } });
+      if (!atual) return null;
+      let arquivada = atual.arquivada;
+      if (dados.anoLetivo !== undefined && dados.anoLetivo !== atual.anoLetivo) {
+        if (atual._count.alunos || atual.turmaOrigemId || atual.arquivada) return false;
+        const encerrada = await tx.anoLetivoEncerrado.findUnique({ where: { anoLetivo: dados.anoLetivo } });
+        arquivada = dados.anoLetivo < anoEscolar() || Boolean(encerrada);
+      }
       if (ids) {
         await tx.turmaDisciplinaProfessor.deleteMany({
           where: { turmaId: id, disciplinaId: { notIn: ids } },
@@ -103,12 +118,14 @@ export default async function turmasRoutes(app: FastifyInstance) {
       return tx.turma.update({
         where: { id },
         data: {
-          ...dados,
+          ...dados, arquivada,
           ...(ids ? { disciplinas: { deleteMany: {}, create: ids.map((disciplinaId) => ({ disciplinaId })) } } : {}),
         },
         include: includeCurriculo,
       });
     });
+    if (turma === null) return reply.code(404).send({ message: "Turma não encontrada." });
+    if (turma === false) return reply.code(409).send({ message: "O ano letivo desta turma está vinculado ao histórico de matrículas." });
     return comDisciplinaIds(turma);
   });
 

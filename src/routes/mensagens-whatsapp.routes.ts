@@ -1,6 +1,7 @@
 import { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
 import { hojeSP, ymd } from "../utils/relogio.js";
+import { anoEscolar, turmaHistorica } from "../services/ano-letivo.js";
 import { enviarTexto, ErroWhatsapp } from "../services/whatsapp.js";
 
 export const enviarSchema = z.object({
@@ -25,9 +26,12 @@ export default async function mensagensWhatsappRoutes(app: FastifyInstance) {
 
     const aluno = await app.prisma.aluno.findUnique({
       where: { id: body.data.alunoId },
-      include: { responsavel: true },
+      include: { responsavel: true, turma: true },
     });
     if (!aluno) return reply.code(404).send({ message: "Aluno não encontrado" });
+    if (["cobranca", "atraso"].includes(body.data.tipo) && (turmaHistorica(aluno.turma) || aluno.turma.anoLetivo !== anoEscolar())) {
+      return reply.code(409).send({ message: "Lembretes de cobrança estão disponíveis para turmas do ano atual." });
+    }
 
     return enviar(body.data, aluno.responsavel.telefone, reply);
   });
@@ -37,9 +41,13 @@ export default async function mensagensWhatsappRoutes(app: FastifyInstance) {
     if (!body.success) return reply.code(400).send(body.error.flatten());
     const mensalidade = await app.prisma.mensalidade.findUnique({
       where: { id: body.data.mensalidadeId },
-      include: { aluno: { include: { responsavel: true } } },
+      include: { aluno: { include: { responsavel: true, turma: true } } },
     });
     if (!mensalidade) return reply.code(404).send({ message: "Mensalidade não encontrada." });
+    if (turmaHistorica(mensalidade.aluno.turma) || mensalidade.aluno.turma.anoLetivo !== anoEscolar() ||
+      !mensalidade.mesReferencia.startsWith(anoEscolar() + "-")) {
+      return reply.code(409).send({ message: "Lembretes de cobrança estão disponíveis para turmas e competências do ano atual." });
+    }
     if (mensalidade.tipo !== "MENSALIDADE" || !["PENDENTE", "ATRASADO"].includes(mensalidade.status)) {
       return reply.code(409).send({ message: "Esta mensalidade não está em aberto." });
     }

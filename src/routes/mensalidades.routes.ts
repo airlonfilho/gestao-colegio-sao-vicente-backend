@@ -5,6 +5,7 @@ import { lerPaginacao, paginar } from "../utils/paginacao.js";
 import { dataOpcionalSemNull } from "../utils/zod.js";
 import { incluirResponsavel } from "../utils/privacidade.js";
 import { agora, dataCalendario, dataNoMes, hojeSP, ymd } from "../utils/relogio.js";
+import { bloquearAnoLetivo, cobrancasHistoricas, turmaHistorica } from "../services/ano-letivo.js";
 import {
   calcularCobranca,
   gerarMensalidades,
@@ -32,6 +33,13 @@ export const pagamentoSchema = z.object({
   formaPagamento: z.enum(["PIX", "BOLETO", "CARTAO", "DINHEIRO", "FOLHA_PAGAMENTO"]),
   dataPagamento: dataOpcionalSemNull,
 });
+export const historicoSchema = criarSchema.extend({
+  anoLetivo: z.number().int().min(1900).max(9999),
+  valor: z.number().positive().max(99999999.99).multipleOf(0.01),
+  vencimento: z.string().date(),
+  dataPagamento: z.string().date().optional(),
+  formaPagamento: pagamentoSchema.shape.formaPagamento.optional(),
+});
 
 export const gerarSchema = z.object({ mesReferencia });
 
@@ -56,7 +64,8 @@ async function competenciasDoAluno(db: Prisma.TransactionClient, alunoId: number
     const mes = indice + 1;
     const referencia = dataNoMes(ano, mes, 1).slice(0, 7);
     const existente = existentes.get(referencia);
-    const elegivel = aluno.status === "ATIVO" && ymd(aluno.matriculaEm) <= dataNoMes(ano, mes, 31) && mesTemCobranca(referencia, config);
+    const elegivel = !turmaHistorica(aluno.turma) && aluno.turma.anoLetivo === ano &&
+      aluno.status === "ATIVO" && ymd(aluno.matriculaEm) <= dataNoMes(ano, mes, 31) && mesTemCobranca(referencia, config);
     const nova = !existente && elegivel ? mensalidadeDoAluno(aluno, referencia, config, hoje) : null;
     return { mes, existente, nova };
   });
@@ -81,6 +90,7 @@ export default async function mensalidadesRoutes(app: FastifyInstance) {
   app.get("/", async (request) => {
     const query = request.query as {
       status?: string; tipo?: string; mesReferencia?: string; alunoId?: string; pagina?: string; tamanhoPagina?: string;
+      anoLetivo?: string; escopo?: string;
     };
 
     // Atrasada = vencimento antes de hoje (São Paulo). No próprio dia do vencimento ainda está em dia.
@@ -92,9 +102,11 @@ export default async function mensalidadesRoutes(app: FastifyInstance) {
     const status = STATUS_VALIDOS.find((s) => s === query.status);
     const tipo = TIPOS_VALIDOS.find((t) => t === query.tipo);
     const where: Prisma.MensalidadeWhereInput = {
+      ...(query.escopo === "atual" ? { NOT: cobrancasHistoricas() } : {}),
+      ...(query.escopo === "historico" ? { AND: [cobrancasHistoricas()] } : {}),
       status,
       tipo,
-      mesReferencia: query.mesReferencia,
+      mesReferencia: query.mesReferencia ?? (/^\d{4}$/.test(query.anoLetivo ?? "") ? { startsWith: query.anoLetivo + "-" } : undefined),
       alunoId: query.alunoId ? Number(query.alunoId) : undefined,
     };
     const argsComuns = {
@@ -113,6 +125,33 @@ export default async function mensalidadesRoutes(app: FastifyInstance) {
       app.prisma.mensalidade.count({ where }),
     ]);
     return paginar(dados, total, paginacao);
+  });
+
+  app.post("/historico", async (request, reply) => {
+    const body = historicoSchema.safeParse(request.body);
+    if (!body.success) return reply.code(400).send(body.error.flatten());
+    const { alunoId, anoLetivo, mesReferencia, valor, desconto = 0, vencimento, formaPagamento } = body.data;
+    if (!mesReferencia.startsWith(anoLetivo + "-") || desconto > valor) {
+      return reply.code(400).send({ message: "Confira o ano da competência e o valor do desconto." });
+    }
+    const { dataPagamento } = body.data;
+    if (formaPagamento && (!dataPagamento || dataPagamento > hojeSP() || desconto === valor)) {
+      return reply.code(400).send({ message: "Confira a data do pagamento e o valor recebido." });
+    }
+    const aluno = await app.prisma.aluno.findUnique({ where: { id: alunoId }, include: { turma: true } });
+    if (!aluno || !turmaHistorica(aluno.turma) || anoLetivo !== aluno.turma.anoLetivo) {
+      return reply.code(400).send({ message: "Selecione um aluno de uma turma histórica desse ano." });
+    }
+    const valores = montarValores(valor, desconto, vencimento);
+    const result = await app.prisma.mensalidade.createMany({
+      data: {
+        alunoId, tipo: "MENSALIDADE", mesReferencia, vencimento: dataCalendario(vencimento), ...valores,
+        ...(formaPagamento && dataPagamento ? { status: "PAGO" as const, dataPagamento: dataCalendario(dataPagamento), formaPagamento } : {}),
+      },
+      skipDuplicates: true,
+    });
+    if (!result.count) return reply.code(409).send({ message: "Já existe uma mensalidade desse aluno para a competência informada." });
+    return reply.code(201).send({ alunoId, mesReferencia });
   });
 
   /** Cobrança manual. `valor` é o valor cheio; aplica o desconto do aluno, salvo `desconto` explícito. */
@@ -192,6 +231,7 @@ export default async function mensalidadesRoutes(app: FastifyInstance) {
 
     try {
       const resultado = await app.prisma.$transaction(async (tx) => {
+        await bloquearAnoLetivo(tx);
         const competencias = await competenciasDoAluno(tx, alunoId, ano, hoje);
         if (!competencias) return { erro: 404 as const, message: "Aluno não encontrado." };
         const selecionadas = competencias.filter(({ mes }) => meses.includes(mes));
