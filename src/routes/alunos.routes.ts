@@ -69,12 +69,18 @@ export default async function alunosRoutes(app: FastifyInstance) {
   app.addHook("preHandler", app.authenticate);
 
   app.get("/", async (request) => {
-    const query = request.query as { busca?: string; status?: string; pagina?: string; tamanhoPagina?: string; anoLetivo?: string; escopo?: string };
+    const query = request.query as { busca?: string; status?: string; pagina?: string; tamanhoPagina?: string; anoLetivo?: string; escopo?: string; anoBoletim?: string };
 
     // Professor: só alunos das turmas em que leciona.
     const escopo = await escopoProfessor(app, request);
+    const anoBoletim = /^\d{4}$/.test(query.anoBoletim ?? "") ? Number(query.anoBoletim) : undefined;
     const where = {
       ...(query.escopo || query.anoLetivo ? { turma: filtrarTurmas(query) } : {}),
+      ...(anoBoletim === undefined ? {} : { OR: [
+        { turma: filtrarTurmas({ anoLetivo: query.anoBoletim, escopo: "historico" }) },
+        { notas: { some: { anoLetivo: anoBoletim } } },
+        { observacoesBoletim: { some: { anoLetivo: anoBoletim, texto: { not: "" } } } },
+      ] }),
       ...(escopo ? { turmaId: { in: escopo.turmaIds } } : {}),
       ...(query.busca ? { nome: { contains: query.busca, mode: "insensitive" as const } } : {}),
       ...(query.status === "TODOS" ? {} : { status: (query.status as "ATIVO" | "INATIVO") ?? "ATIVO" }),
@@ -211,7 +217,7 @@ export default async function alunosRoutes(app: FastifyInstance) {
       if (turmaMudou) {
         const destino = await tx.turma.findUnique({ where: { id: turmaId } });
         if (!destino || destino.anoLetivo !== atual.turma.anoLetivo || turmaHistorica(destino) !== turmaHistorica(atual.turma)) {
-          return { status: 409, message: "Use a rematrícula em Anos anteriores para cadastrar o aluno em outro ano letivo." };
+          return { status: 409, message: "Use a rematrícula em Turmas anteriores para cadastrar o aluno em outro ano letivo." };
         }
       }
       const aluno = await tx.aluno.update({ where: { id }, data: dados, include: { turma: true } });
