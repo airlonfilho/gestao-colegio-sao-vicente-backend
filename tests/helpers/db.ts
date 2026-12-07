@@ -12,6 +12,7 @@ export async function limparBanco(prisma: PrismaClient) {
   await prisma.registroFuncionario.deleteMany();
   await prisma.responsavel.deleteMany();
   await prisma.turma.deleteMany();
+  await prisma.anoLetivoEncerrado.deleteMany();
   await prisma.disciplina.deleteMany();
   await prisma.funcionario.deleteMany();
   await prisma.usuario.deleteMany();
