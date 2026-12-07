@@ -12,6 +12,7 @@ import authRoutes from "./routes/auth.routes.js";
 import usuariosRoutes from "./routes/usuarios.routes.js";
 import responsaveisRoutes from "./routes/responsaveis.routes.js";
 import turmasRoutes from "./routes/turmas.routes.js";
+import anosLetivosRoutes from "./routes/anos-letivos.routes.js";
 import disciplinasRoutes from "./routes/disciplinas.routes.js";
 import turmaDisciplinaProfessorRoutes from "./routes/turma-disciplina-professor.routes.js";
 import alunosRoutes from "./routes/alunos.routes.js";
@@ -83,6 +84,7 @@ export function buildApp() {
   app.register(usuariosRoutes, { prefix: "/usuarios" });
   app.register(responsaveisRoutes, { prefix: "/responsaveis" });
   app.register(turmasRoutes, { prefix: "/turmas" });
+  app.register(anosLetivosRoutes, { prefix: "/anos-letivos" });
   app.register(disciplinasRoutes, { prefix: "/disciplinas" });
   app.register(turmaDisciplinaProfessorRoutes, { prefix: "/turma-disciplina-professor" });
   app.register(alunosRoutes, { prefix: "/alunos" });
