@@ -90,7 +90,7 @@ export default async function mensalidadesRoutes(app: FastifyInstance) {
   app.get("/", async (request) => {
     const query = request.query as {
       status?: string; tipo?: string; mesReferencia?: string; alunoId?: string; pagina?: string; tamanhoPagina?: string;
-      anoLetivo?: string; escopo?: string;
+      anoLetivo?: string; escopo?: string; visao?: string;
     };
 
     // Atrasada = vencimento antes de hoje (São Paulo). No próprio dia do vencimento ainda está em dia.
@@ -111,7 +111,11 @@ export default async function mensalidadesRoutes(app: FastifyInstance) {
     };
     const argsComuns = {
       where,
-      include: { aluno: { include: { responsavel: incluirResponsavel(request.user.perfil), turma: true } } },
+      include: {
+        aluno: query.visao === "historico-aluno"
+          ? { select: { id: true, alunoOrigemId: true, turma: { select: { nome: true } } } }
+          : { include: { responsavel: incluirResponsavel(request.user.perfil), turma: true } },
+      },
       orderBy: { vencimento: "asc" as const },
     };
 

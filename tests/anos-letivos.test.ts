@@ -79,3 +79,19 @@ it("encerra a turma e preserva o boletim e as pendências ao duplicar matrícula
   expect(await prisma.mensalidade.count({ where: { alunoId: nova.alunos[0] } })).toBe(0);
   expect((await req("PATCH", `/alunos/${alunoId}`, { turmaId: nova.turmaId })).statusCode).toBe(409);
 });
+
+it("filtra boletins pelo ano da matrícula histórica ou de um registro acadêmico", async () => {
+  const antigo = await cadastrar(2020);
+  const atual = await cadastrar(2026);
+  const outro = await cadastrar(2021);
+  await prisma.nota.create({
+    data: { alunoId: atual.alunoId, disciplinaId: atual.disciplinaId, bimestre: 1, anoLetivo: 2020, nota: 7, lancadoPor: usuarioId },
+  });
+  const lista = await req("GET", "/alunos?status=TODOS&anoBoletim=2020");
+  expect(lista.statusCode, lista.body).toBe(200);
+  const ids = lista.json().map((a: { id: number }) => a.id);
+  expect(ids).toHaveLength(2);
+  expect(ids).toContain(antigo.alunoId);
+  expect(ids).toContain(atual.alunoId);
+  expect(ids).not.toContain(outro.alunoId);
+});
