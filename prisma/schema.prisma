@@ -99,13 +99,25 @@ model Turma {
   nivelEnsino      String  @map("nivel_ensino")
   sala             String?
   anoLetivo        Int     @map("ano_letivo")
+  arquivada        Boolean @default(false)
   valorMensalidade Decimal @map("valor_mensalidade") @db.Decimal(10, 2)
+  turmaOrigemId    Int?    @map("turma_origem_id")
+  turmaOrigem      Turma?  @relation("TurmaOrigem", fields: [turmaOrigemId], references: [id], onDelete: Restrict)
+  turmasDuplicadas Turma[] @relation("TurmaOrigem")
 
   alunos        Aluno[]
   professores   TurmaDisciplinaProfessor[]
   disciplinas   TurmaDisciplina[]
 
+  @@unique([turmaOrigemId, anoLetivo])
+  @@index([anoLetivo, arquivada])
   @@map("turmas")
+}
+
+model AnoLetivoEncerrado {
+  anoLetivo Int @id @map("ano_letivo")
+
+  @@map("anos_letivos_encerrados")
 }
 
 model Disciplina {
@@ -155,6 +167,9 @@ model Aluno {
   dataNascimento DateTime?   @map("data_nascimento")
   turmaId        Int         @map("turma_id")
   responsavelId  Int         @map("responsavel_id")
+  alunoOrigemId  Int?        @map("aluno_origem_id")
+  alunoOrigem    Aluno?      @relation("AlunoOrigem", fields: [alunoOrigemId], references: [id], onDelete: Restrict)
+  rematriculas   Aluno[]     @relation("AlunoOrigem")
   status         StatusAluno @default(ATIVO)
   matriculaEm    DateTime    @default(now()) @map("matricula_em")
   /// Foto em data URL base64 (image/jpeg|png|webp).
@@ -181,6 +196,7 @@ model Aluno {
 
   @@index([turmaId])
   @@index([responsavelId])
+  @@index([alunoOrigemId])
   @@index([nome])
   @@index([status])
   @@map("alunos")
